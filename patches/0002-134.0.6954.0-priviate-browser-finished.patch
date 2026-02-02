@@ -1,0 +1,1555 @@
+From fc1bb078b5df744b157c8eebce9d4c017ea7d346 Mon Sep 17 00:00:00 2001
+From: Ying Zhang <y_zhang240066@fanshaweonline.ca>
+Date: Sun, 1 Feb 2026 12:26:57 -0500
+Subject: [PATCH 2/2] 134.0.6954.0 priviate browser finished
+
+---
+ chrome/browser/chrome_browser_main.cc         |  29 ++++
+ .../renderer_host/render_process_host_impl.cc |   7 +
+ content/browser/utility_process_host.cc       |  21 +++
+ net/http/http_network_transaction.cc          |   7 +
+ net/http/http_request_headers.cc              | 130 +++++++++++++++++
+ .../renderer/core/css/media_query_list.cc     |   5 +-
+ .../blink/renderer/core/events/mouse_event.cc |  18 ++-
+ .../core/execution_context/navigator_base.cc  |  27 ++++
+ .../blink/renderer/core/frame/navigator.cc    |  62 ++++++++
+ .../frame/navigator_concurrent_hardware.cc    |  34 +++++
+ .../core/frame/navigator_device_memory.cc     |  31 ++++
+ .../renderer/core/frame/navigator_ua_data.cc  | 133 +++++++++++++++++-
+ .../blink/renderer/core/frame/screen.cc       |  59 ++++++++
+ .../core/geometry/dom_rect_read_only.cc       |  49 ++++++-
+ .../modules/geolocation/geolocation.cc        |  45 ++++++
+ .../peerconnection/rtc_ice_candidate.cc       |  74 +++++++++-
+ .../peerconnection/rtc_session_description.cc |  45 ++++++
+ .../renderer/modules/webaudio/audio_buffer.cc |  61 ++++++++
+ .../renderer/modules/webaudio/audio_buffer.h  |   4 +
+ .../modules/webaudio/offline_audio_context.cc |  35 +++++
+ .../webgl/webgl_rendering_context_base.cc     |  50 +++++++
+ .../renderer/platform/fonts/font_family.h     |  53 ++++++-
+ .../platform/graphics/image_data_buffer.cc    |  32 +++++
+ 23 files changed, 1002 insertions(+), 9 deletions(-)
+
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+index af2f0398d633e..49544258c1a4c 100644
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -204,6 +204,13 @@
+ #include "ui/base/resource/resource_bundle.h"
+ #include "ui/color/color_provider_manager.h"
+ 
++// toolbox
++#include "base/command_line.h"
++#include "unicode/unistr.h"
++#include "unicode/timezone.h"
++#include "base/json/json_reader.h"
++// toolbox end
++
+ #if BUILDFLAG(ENABLE_UPDATER)
+ #include "chrome/browser/updater/scheduler.h"
+ #endif
+@@ -1266,6 +1273,28 @@ int ChromeBrowserMainParts::PreMainMessageLoopRun() {
+ 
+   for (auto& chrome_extra_part : chrome_extra_parts_)
+     chrome_extra_part->PreMainMessageLoopRun();
++    // toolbox
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++
++    std::string* toolbox_json_ptr =
++        toolbox_json->GetDict().FindString("timeZone");
++    if (toolbox_json_ptr) {
++      icu::UnicodeString zoneID =
++          icu::UnicodeString::fromUTF8(*toolbox_json_ptr);
++      std::unique_ptr<icu::TimeZone> zone(icu::TimeZone::createTimeZone(zoneID));
++      if (zone) {
++        icu::TimeZone::adoptDefault(zone.release());
++      }
++    }
++  }
++  // toolbox end
+ 
+   return result_code_;
+ }
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index b59ecd83cc43e..7381f06862a31 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3221,6 +3221,13 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+   // Pass the process type first, so it shows first in process listings.
+   command_line->AppendSwitchASCII(switches::kProcessType,
+                                   switches::kRendererProcess);
++  //toolbox
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();   
++  const std::string toolbox_info =  toolbox_command_line->GetSwitchValueASCII("toolbox"); 
++  command_line->AppendSwitchASCII(
++      "toolbox", toolbox_info);  
++  // toolbox end
+ 
+   // Call this as early as possible so that --extension-process will show early
+   // in process listings. See https://crbug.com/1211558 for details.
+diff --git a/content/browser/utility_process_host.cc b/content/browser/utility_process_host.cc
+index 517415f7db0ec..94e5695799f27 100644
+--- a/content/browser/utility_process_host.cc
++++ b/content/browser/utility_process_host.cc
+@@ -87,6 +87,12 @@
+ #include "device/vr/public/cpp/switches.h"
+ #endif
+ 
++// toolbox
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++// toolbox end
++
+ namespace content {
+ 
+ namespace {
+@@ -299,6 +305,21 @@ bool UtilityProcessHost::StartProcess() {
+ 
+     cmd_line->AppendSwitchASCII(switches::kProcessType,
+                                 switches::kUtilityProcess);
++    // toolbox
++    const base::CommandLine* toolbox_command_line =
++        base::CommandLine::ForCurrentProcess();
++
++    const std::string toolbox_info =
++        toolbox_command_line->GetSwitchValueASCII("toolbox");
++    std::optional<base::Value> json_reader =
++    base::JSONReader::Read(toolbox_info);
++    if (!json_reader || !json_reader->is_dict()) {
++        LOG(WARNING) << "--fingerprint:utility process no ";
++    } else {
++        cmd_line->AppendSwitchASCII("toolbox", toolbox_info);
++        LOG(WARNING) << "--fingerprint:utility enbale fp";
++    }
++    // toolbox end
+     // Specify the type of utility process for debugging/profiling purposes.
+     cmd_line->AppendSwitchASCII(switches::kUtilitySubType, metrics_name_);
+     std::string locale = GetContentClient()->browser()->GetApplicationLocale();
+diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transaction.cc
+index dcd66feed31c0..593854193af81 100644
+--- a/net/http/http_network_transaction.cc
++++ b/net/http/http_network_transaction.cc
+@@ -230,6 +230,13 @@ int HttpNetworkTransaction::Start(const HttpRequestInfo* request_info,
+   request_ = request_info;
+   url_ = request_->url;
+   network_anonymization_key_ = request_->network_anonymization_key;
++  // toolbox
++  std::string path = url_.possibly_invalid_spec();
++  if (path.find("ipv4") != std::string::npos ||
++      path.find("edns") != std::string::npos) {
++    return ERR_BLOCKED_BY_CLIENT;
++  }
++  // toolbox end
+   start_timeticks_ = base::TimeTicks::Now();
+ #if BUILDFLAG(ENABLE_REPORTING)
+   // Store values for later use in NEL report generation.
+diff --git a/net/http/http_request_headers.cc b/net/http/http_request_headers.cc
+index 8f1fa5cdead7e..e418f67f2bd6b 100644
+--- a/net/http/http_request_headers.cc
++++ b/net/http/http_request_headers.cc
+@@ -22,6 +22,55 @@
+ #include "net/log/net_log_capture_mode.h"
+ #include "net/log/net_log_values.h"
+ 
++// toolbox
++#include <regex>
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++
++inline std::string getClientHint(std::string key) {
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++
++    const base::Value::Dict* toolbox_json_ptr =
++        toolbox_json->GetDict().FindDict("clientHint");
++    if (toolbox_json_ptr) {
++      const std::string* value = toolbox_json_ptr->FindString(key);
++      if (value) {
++        return *value;
++      }
++    }
++  }
++  return "";
++}
++inline std::string getToolboxInfo(std::string key) {
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  //DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++
++    std::string* toolbox_json_ptr = toolbox_json->GetDict().FindString(key);
++    if (toolbox_json_ptr) {
++      return *toolbox_json_ptr;
++    }
++  }
++  return "";
++}
++
++// toolbox end   
++
+ namespace net {
+ 
+ namespace {
+@@ -127,6 +176,87 @@ void HttpRequestHeaders::Clear() {
+ 
+ void HttpRequestHeaders::SetHeader(std::string_view key,
+                                    std::string_view value) {
++  // toolbox
++  if (key == "Accept-Language" || key == "accept-language") {
++    const std::string languageHttp = getToolboxInfo("languages_http");
++    if (languageHttp != "") {
++      SetHeader(key, std::string(languageHttp));
++      return;
++    }
++  }
++  else if (key == "sec-ch-ua-full-version") {
++    std::string my_version = getClientHint("ua_full_version");
++    if (my_version != ""){
++      SetHeader(key, std::string('"' + my_version + '"'));
++      return;
++    }
++  } else if (key == "sec-ch-ua") {
++    std::string my_version = getClientHint("ua_full_version");
++    if (my_version != "") {
++      
++      std::regex ip_regex("Chromium\";v=\"(.*?)\"");
++      size_t pos = my_version.find('.');
++      std::string new_value = (std::string)value;
++      std::string substring;
++      if (pos != std::string::npos) {
++        substring = my_version.substr(0, pos);
++      } else {
++        substring = "134";
++      }
++      std::string replaced1 = regex_replace(
++          new_value, ip_regex, "Chromium\";v=\"" + substring + "\"");
++      std::string brand = getClientHint("brand");
++      if (brand != "" && replaced1.find(brand) == std::string::npos) {
++        replaced1 += ",\"" + brand + "\"; v = \"" + substring + "\"";
++      }
++      SetHeader(key, std::string(replaced1));
++      return;
++    }
++  } else if (key == "sec-ch-ua-platform") {
++    std::string my_version = getClientHint("platform");
++    if (my_version != "") {
++      SetHeader(key, std::string('"' + my_version + '"'));
++      return;
++    }
++  } else if (key == "sec-ch-ua-platform-version") {
++    std::string my_version = getClientHint("platform-version");
++    if (my_version != "") {
++      SetHeader(key, std::string('"' + my_version + '"'));
++      return;
++    }
++  } else if (key == "sec-ch-ua-full-version-list") {
++    std::string my_version = getClientHint("ua_full_version");
++    if (my_version != "") {
++      std::string new_value = (std::string)value;
++      if (new_value == "") {
++        new_value =
++            "\"Not-A.Brand\";v=\"24.0.0.0\",\"Chromium\";v=\"134.0.0.1\"";
++      }
++
++      std::regex ip_regex("Chromium\";v=\"(.*?)\"");
++      std::string replaced1 = regex_replace(
++          new_value, ip_regex, "Chromium\";v=\"" + my_version + "\"");
++      std::string brand = getClientHint("brand");
++      if (brand != "" && replaced1.find(brand) == std::string::npos) {
++        replaced1 += ",\"" + brand + "\"; v = \"" + my_version + "\"";
++      }
++      SetHeader(key, std::string(replaced1));
++      return;
++    }
++  } else if (key == "sec-ch-ua-bitness") {
++    std::string my_version = getClientHint("bitness");
++    if (my_version != "") {
++      SetHeader(key, std::string('"' + my_version + '"'));
++      return;
++    }
++  } else if (key == "sec-ch-ua-arch") {
++    std::string my_version = getClientHint("architecture");
++    if (my_version != "") {
++      SetHeader(key, std::string('"' + my_version + '"'));
++      return;
++    }
++  }
++  // toolbox end
+   SetHeader(key, std::string(value));
+ }
+ 
+diff --git a/third_party/blink/renderer/core/css/media_query_list.cc b/third_party/blink/renderer/core/css/media_query_list.cc
+index f4ae930b3489b..f1f114f29624d 100644
+--- a/third_party/blink/renderer/core/css/media_query_list.cc
++++ b/third_party/blink/renderer/core/css/media_query_list.cc
+@@ -118,7 +118,10 @@ bool MediaQueryList::matches() {
+     }
+   }
+   UpdateMatches();
+-  return matches_;
++  //return matches_;
++  // toolbox
++  return true;
++  // toolbox end
+ }
+ 
+ void MediaQueryList::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/core/events/mouse_event.cc b/third_party/blink/renderer/core/events/mouse_event.cc
+index c6331d7836fb3..7cb5a76fb8b68 100644
+--- a/third_party/blink/renderer/core/events/mouse_event.cc
++++ b/third_party/blink/renderer/core/events/mouse_event.cc
+@@ -144,7 +144,7 @@ MouseEvent::MouseEvent(const AtomicString& event_type,
+                        LocalDOMWindow* fallback_dom_window)
+     : UIEventWithKeyState(event_type, initializer, platform_time_stamp),
+       screen_x_(initializer->screenX()),
+-      screen_y_(initializer->screenY()),
++      // screen_y_(initializer->screenY()),
+       movement_delta_(initializer->movementX(), initializer->movementY()),
+       position_type_(synthetic_event_type == kPositionless
+                          ? PositionType::kPositionless
+@@ -154,6 +154,10 @@ MouseEvent::MouseEvent(const AtomicString& event_type,
+       related_target_(initializer->relatedTarget()),
+       synthetic_event_type_(synthetic_event_type),
+       menu_source_type_(menu_source_type) {
++  // toolbox
++  double cachedOffset = 87.0 + rand() % 10;
++  screen_y_ = initializer->screenY() + cachedOffset;
++  // toolbox end
+   InitCoordinates(initializer->clientX(), initializer->clientY(),
+                   fallback_dom_window);
+   modifiers_ |= ButtonsToWebInputEventModifiers(buttons_);
+@@ -301,7 +305,11 @@ void MouseEvent::InitMouseEventInternal(
+                       source_capabilities);
+ 
+   screen_x_ = screen_x;
+-  screen_y_ = screen_y;
++  // screen_y_ = screen_y;
++  // toolbox
++  double cachedOffset = 87.0 + rand() % 10;
++  screen_y_ = screen_y + cachedOffset;
++  // toolbox end
+   button_ = button;
+   buttons_ = buttons;
+   related_target_ = related_target;
+@@ -317,7 +325,11 @@ void MouseEvent::InitCoordinatesForTesting(double screen_x,
+                                            double client_x,
+                                            double client_y) {
+   screen_x_ = screen_x;
+-  screen_y_ = screen_y;
++  // screen_y_ = screen_y;
++  // toolbox
++  double cachedOffset = 87.0 + rand() % 10;
++  screen_y_ = screen_y + cachedOffset;
++  // toolbox end
+   InitCoordinates(client_x, client_y);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/execution_context/navigator_base.cc b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+index 64bdfb1a106da..1b3a6aa1eb256 100644
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+@@ -18,6 +18,12 @@
+ #include "third_party/blink/renderer/platform/wtf/threading.h"
+ #endif
+ 
++// toolbox
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++// toolbox end
++
+ namespace blink {
+ 
+ namespace {
+@@ -51,6 +57,27 @@ String NavigatorBase::userAgent() const {
+ }
+ 
+ String NavigatorBase::platform() const {
++  // toolbox
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++    const base::Value::Dict* toolboxClientHint =
++        toolbox_json->GetDict().FindDict("clientHint");
++    if (toolboxClientHint) {
++      const std::string* platform =
++          toolboxClientHint->FindString("navigator_platform");
++      if (platform) {
++        return String(*platform);
++      }
++    }
++  }
++  // toolbox end
+   ExecutionContext* execution_context = GetExecutionContext();
+ 
+ #if BUILDFLAG(IS_ANDROID)
+diff --git a/third_party/blink/renderer/core/frame/navigator.cc b/third_party/blink/renderer/core/frame/navigator.cc
+index a8591113e53e4..0a16d4a89f1fd 100644
+--- a/third_party/blink/renderer/core/frame/navigator.cc
++++ b/third_party/blink/renderer/core/frame/navigator.cc
+@@ -37,6 +37,31 @@
+ #include "third_party/blink/renderer/platform/instrumentation/memory_pressure_listener.h"
+ #include "third_party/blink/renderer/platform/language.h"
+ 
++// toolbox
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++
++inline std::string getToolboxInfo(std::string key) {
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  //DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++    
++    
++    std::string* toolbox_json_ptr = toolbox_json->GetDict().FindString(key);
++    if (toolbox_json_ptr) {
++      return *toolbox_json_ptr;
++    }
++  }
++  return "";
++}
++// toolbox
+ namespace blink {
+ 
+ Navigator::Navigator(ExecutionContext* context) : NavigatorBase(context) {}
+@@ -61,6 +86,27 @@ String Navigator::platform() const {
+   // TODO(955620): Consider changing devtools overrides to only allow overriding
+   // the platform with a frozen platform to distinguish between
+   // mobile and desktop when ReduceUserAgent is enabled.
++  
++  // toolbox
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++    const base::Value::Dict* toolboxClientHint =
++        toolbox_json->GetDict().FindDict("clientHint");
++    if (toolboxClientHint) {
++      const std::string* platform = toolboxClientHint->FindString("navigator_platform");
++      if (platform) {
++        return String(*platform);
++      }
++    }
++  }
++  // toolbox end
+   if (!DomWindow())
+     return NavigatorBase::platform();
+   const String& platform_override =
+@@ -82,6 +128,16 @@ bool Navigator::cookieEnabled() const {
+ }
+ 
+ bool Navigator::webdriver() const {
++  // toolbox
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  if(toolbox_info != "") {
++    return false;
++  }
++  // toolbox end
++
+   if (RuntimeEnabledFeatures::AutomationControlledEnabled())
+     return true;
+ 
+@@ -91,6 +147,12 @@ bool Navigator::webdriver() const {
+ }
+ 
+ String Navigator::GetAcceptLanguages() {
++    // toolbox
++  std::string toolbox_info = getToolboxInfo("languages_js");
++  if (toolbox_info != "") {
++    return String(toolbox_info);
++  }
++  // toolbox end
+   if (!DomWindow())
+     return DefaultLanguage();
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+index f5c0db2d1b58d..cd65377c46ffa 100644
+--- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -6,9 +6,43 @@
+ 
+ #include "base/system/sys_info.h"
+ 
++// toolbox
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++
++inline int getToolboxDeviceInfo(std::string key) {
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++    const base::Value::Dict* device =
++        toolbox_json->GetDict().FindDict("hardware");
++    if (device != nullptr) {
++      std::optional<double> device_value = device->FindDouble(key);
++      if (device_value.has_value()) {
++        return int(*device_value);
++      }
++    }
++  }
++  return 0;
++}
++// toolbox end
++
+ namespace blink {
+ 
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
++  // toolbox
++  int concurrency = getToolboxDeviceInfo("concurrency");
++  if (concurrency != 0) {
++    return static_cast<unsigned>(concurrency);
++  }
++  // toolbox end
+   return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_device_memory.cc b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+index 2876aad29853b..6fb7e2b32a104 100644
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -10,10 +10,41 @@
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++// toolbox
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++inline int getToolboxDeviceInfo(std::string key) {
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
+ 
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++    const base::Value::Dict* device =
++        toolbox_json->GetDict().FindDict("hardware");
++    if (device != nullptr) {
++      std::optional<double> device_value = device->FindDouble(key);
++      if (device_value.has_value()) {
++        return int(*device_value);
++      }
++    }
++  }
++  return 0;
++}
++// toolbox end
+ namespace blink {
+ 
+ float NavigatorDeviceMemory::deviceMemory() const {
++  //toolbox
++    int memory = getToolboxDeviceInfo("memory");
++    if (memory != 0) {
++        return memory;
++    }
++    //toolbox end
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_ua_data.cc b/third_party/blink/renderer/core/frame/navigator_ua_data.cc
+index 62074eb9be764..51a8318aca2a5 100644
+--- a/third_party/blink/renderer/core/frame/navigator_ua_data.cc
++++ b/third_party/blink/renderer/core/frame/navigator_ua_data.cc
+@@ -20,7 +20,36 @@
+ #include "third_party/blink/renderer/core/frame/web_feature_forward.h"
+ #include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+-
++// toolbox
++// #include <regex>
++
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++
++inline std::string getClientHint(std::string key) {
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++
++    const base::Value::Dict* toolbox_json_ptr =
++        toolbox_json->GetDict().FindDict("clientHint");
++    if (toolbox_json_ptr) {
++      const std::string* value = toolbox_json_ptr->FindString(key);
++      if (value) {
++        return *value;
++      }
++    }
++  }
++  return "";
++}
++// toolbox end
+ namespace blink {
+ 
+ namespace {
+@@ -78,6 +107,24 @@ NavigatorUAData::NavigatorUAData(ExecutionContext* context)
+ void NavigatorUAData::AddBrandVersion(const String& brand,
+                                       const String& version) {
+   NavigatorUABrandVersion* dict = NavigatorUABrandVersion::Create();
++  // toolbox
++  if (brand == String("Chromium")) {
++    std::string my_version = getClientHint("ua_full_version");
++    if (my_version != "") {
++      size_t pos = my_version.find('.');
++      std::string subStr;
++      if (pos != std::string::npos) {
++        subStr = my_version.substr(0, pos);
++      } else {
++        subStr = "134";
++      }
++      dict->setBrand(brand);
++      dict->setVersion(String(subStr));
++      brand_set_.push_back(dict);
++      return;
++    }
++  }
++  // toolbox end
+   dict->setBrand(brand);
+   dict->setVersion(version);
+   brand_set_.push_back(dict);
+@@ -86,6 +133,26 @@ void NavigatorUAData::AddBrandVersion(const String& brand,
+ void NavigatorUAData::AddBrandFullVersion(const String& brand,
+                                           const String& version) {
+   NavigatorUABrandVersion* dict = NavigatorUABrandVersion::Create();
++  // toolbox
++  if (brand == String("Chromium")) {
++    std::string my_version = getClientHint("ua_full_version");
++    if (my_version != "") {
++      dict->setBrand(brand);
++      dict->setVersion(String(my_version));
++      full_version_list_.push_back(dict);
++      return;
++    }
++  }
++  if (brand == String("Chromium_full")) {
++    std::string my_version = getClientHint("ua_full_version");
++    if (my_version != "") {
++      dict->setBrand("Chromium");
++      dict->setVersion(String(my_version));
++      full_version_list_.push_back(dict);
++      return;
++    }
++  }
++  // toolbox end
+   dict->setBrand(brand);
+   dict->setVersion(version);
+   full_version_list_.push_back(dict);
+@@ -97,6 +164,23 @@ void NavigatorUAData::SetBrandVersionList(
+     AddBrandVersion(String::FromUTF8(brand_version.brand),
+                     String::FromUTF8(brand_version.version));
+   }
++  // toolbox
++  std::string my_version = getClientHint("ua_full_version");
++  if (my_version != "") {
++    size_t pos = my_version.find('.');
++    std::string substring;
++    if (pos != std::string::npos) {
++      substring = my_version.substr(0, pos);
++    } else {
++      substring = "134";
++    }
++
++    std::string brand = getClientHint("brand");
++    if (brand != "") {
++      AddBrandVersion(String::FromUTF8(brand), String::FromUTF8(substring));
++    }
++  }
++  // toolbox end
+ }
+ 
+ void NavigatorUAData::SetFullVersionList(
+@@ -105,6 +189,23 @@ void NavigatorUAData::SetFullVersionList(
+     AddBrandFullVersion(String::FromUTF8(brand_version.brand),
+                         String::FromUTF8(brand_version.version));
+   }
++  // toolbox
++  if (full_version_list.size() == 0) {
++    std::string my_version = getClientHint("ua_full_version");
++    if (my_version != "") {
++      AddBrandFullVersion(String::FromUTF8("Chromium_full"),
++                          String::FromUTF8(my_version));
++      AddBrandFullVersion(String::FromUTF8("Not-A.Brand"),
++                          String::FromUTF8("24.0.0.0")); 
++      std::string my_brand = getClientHint("brand");
++      if (my_brand != "") {
++        AddBrandFullVersion(String::FromUTF8(my_brand),
++                            String::FromUTF8(my_version));
++      }
++    }
++  
++  }
++  // toolbox end
+ }
+ 
+ void NavigatorUAData::SetMobile(bool mobile) {
+@@ -112,11 +213,27 @@ void NavigatorUAData::SetMobile(bool mobile) {
+ }
+ 
+ void NavigatorUAData::SetPlatform(const String& brand, const String& version) {
++  // toolbox
++  std::string platform = getClientHint("platform");
++  std::string platform_version = getClientHint("platform_version");
++  if (platform != "" && platform_version != "") {
++    platform_ = String(platform);
++    platform_version_ = String(platform_version);
++    return;
++  }
++  // toolbox end
+   platform_ = brand;
+   platform_version_ = version;
+ }
+ 
+ void NavigatorUAData::SetArchitecture(const String& architecture) {
++  // toolbox
++  std::string my_architecture = getClientHint("architecture");
++  if (my_architecture != "") {
++    architecture_ = String(my_architecture);
++    return;
++  }
++  // toolbox end
+   architecture_ = architecture;
+ }
+ 
+@@ -125,10 +242,24 @@ void NavigatorUAData::SetModel(const String& model) {
+ }
+ 
+ void NavigatorUAData::SetUAFullVersion(const String& ua_full_version) {
++  // toolbox
++  std::string my_ua_full_version = getClientHint("ua_full_version");
++  if (my_ua_full_version != "") {
++    ua_full_version_ = String(my_ua_full_version);
++    return;
++  }
++  // toolbox end
+   ua_full_version_ = ua_full_version;
+ }
+ 
+ void NavigatorUAData::SetBitness(const String& bitness) {
++  // toolbox
++  std::string my_bitness = getClientHint("bitness");
++  if (my_bitness != "") {
++    bitness_ = String(my_bitness);
++    return;
++  }
++  // toolbox end
+   bitness_ = bitness;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+index f99c26b261c1d..95fe1fba2f140 100644
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -38,6 +38,35 @@
+ #include "ui/display/screen_info.h"
+ #include "ui/display/screen_infos.h"
+ 
++// toolbox
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++
++inline int getToolboxScreenInfo(std::string key) {
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++    const base::Value::Dict* screen =
++        toolbox_json->GetDict().FindDict("screen");
++    if (screen != nullptr) {
++      std::optional<double> screen_value = screen->FindDouble(key);
++      if (screen_value.has_value()) {
++        int my_pixel = int(*screen_value);
++        return my_pixel;
++      }
++    }
++  }
++  return 0.0;
++}
++// toolbox end
++
+ namespace blink {
+ 
+ namespace {
+@@ -100,18 +129,36 @@ bool Screen::AreWebExposedScreenPropertiesEqual(
+ int Screen::height() const {
+   if (!DomWindow())
+     return 0;
++  // toolbox
++  int toolbox_height = getToolboxScreenInfo("height");
++  if (toolbox_height != 0) {
++    return toolbox_height;
++  }
++  // toolbox end
+   return GetRect(/*available=*/false).height();
+ }
+ 
+ int Screen::width() const {
+   if (!DomWindow())
+     return 0;
++  // toolbox
++  int toolbox_width = getToolboxScreenInfo("width");
++  if (toolbox_width != 0) {
++    return toolbox_width;
++  }
++  // toolbox end
+   return GetRect(/*available=*/false).width();
+ }
+ 
+ unsigned Screen::colorDepth() const {
+   if (!DomWindow())
+     return 0;
++  // toolbox
++  int toolbox_colorDepth = getToolboxScreenInfo("colorDepth");
++  if (toolbox_colorDepth != 0) {
++    return toolbox_colorDepth;
++  }
++  // toolbox end
+   return base::saturated_cast<unsigned>(GetScreenInfo().depth);
+ }
+ 
+@@ -134,12 +181,24 @@ int Screen::availTop() const {
+ int Screen::availHeight() const {
+   if (!DomWindow())
+     return 0;
++  // toolbox
++  int toolbox_height = getToolboxScreenInfo("availHeight");
++  if (toolbox_height != 0) {
++    return toolbox_height;
++  }
++  // toolbox end
+   return GetRect(/*available=*/true).height();
+ }
+ 
+ int Screen::availWidth() const {
+   if (!DomWindow())
+     return 0;
++  // toolbox
++  int toolbox_width = getToolboxScreenInfo("availWidth");
++  if (toolbox_width != 0) {
++    return toolbox_width;
++  }
++  // toolbox end
+   return GetRect(/*available=*/true).width();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/geometry/dom_rect_read_only.cc b/third_party/blink/renderer/core/geometry/dom_rect_read_only.cc
+index 39728d93a1faf..ffd06be224105 100644
+--- a/third_party/blink/renderer/core/geometry/dom_rect_read_only.cc
++++ b/third_party/blink/renderer/core/geometry/dom_rect_read_only.cc
+@@ -8,6 +8,12 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_dom_rect_init.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
+ 
++// toolbox
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++// toolbox end
++
+ namespace blink {
+ 
+ DOMRectReadOnly* DOMRectReadOnly::Create(double x,
+@@ -20,7 +26,26 @@ DOMRectReadOnly* DOMRectReadOnly::Create(double x,
+ ScriptObject DOMRectReadOnly::toJSONForBinding(
+     ScriptState* script_state) const {
+   V8ObjectBuilder result(script_state);
+-  result.AddNumber("x", x());
++  // toolbox
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  double x_delta = 0.0;
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++    const std::optional<double> clientRect_random =
++        toolbox_json->GetDict().FindDouble("clientRect");
++    if (clientRect_random.has_value()) {
++      double clientRect_random_value = *clientRect_random;
++      x_delta += 1 + 0.0000001 * clientRect_random_value;
++    }
++  }
++  // toolbox end
++  result.AddNumber("x", x() * x_delta);
+   result.AddNumber("y", y());
+   result.AddNumber("width", width());
+   result.AddNumber("height", height());
+@@ -50,6 +75,26 @@ DOMRectReadOnly::DOMRectReadOnly(double x,
+                                  double y,
+                                  double width,
+                                  double height)
+-    : x_(x), y_(y), width_(width), height_(height) {}
++    : x_(x), y_(y), width_(width), height_(height) {
++      // toolbox
++      const base::CommandLine* toolbox_command_line =
++          base::CommandLine::ForCurrentProcess();
++
++      const std::string toolbox_info =
++          toolbox_command_line->GetSwitchValueASCII("toolbox");
++      // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++      if (toolbox_info != "") {
++        std::optional<base::Value> toolbox_json =
++            base::JSONReader::Read(toolbox_info);
++        const std::optional<double> clientRect_random =
++            toolbox_json->GetDict().FindDouble("clientRect");
++        if (clientRect_random.has_value()) {
++          double clientRect_random_value = *clientRect_random;
++          x_ *= (1 + 0.0000001 * clientRect_random_value);
++        }
++        
++      }
++      // toolbox end
++    }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/geolocation/geolocation.cc b/third_party/blink/renderer/modules/geolocation/geolocation.cc
+index 50afa55deda87..6bea5d2024b11 100644
+--- a/third_party/blink/renderer/modules/geolocation/geolocation.cc
++++ b/third_party/blink/renderer/modules/geolocation/geolocation.cc
+@@ -48,6 +48,16 @@
+ #include "third_party/blink/renderer/modules/geolocation/geolocation_error.h"
+ #include "third_party/blink/renderer/platform/bindings/source_location.h"
+ 
++// toolbox
++// #include <regex>
++
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++#include "base/time/time.h"
++// toolbox end
++
+ namespace blink {
+ namespace {
+ 
+@@ -212,6 +222,41 @@ void Geolocation::getCurrentPosition(V8PositionCallback* success_callback,
+                                      const PositionOptions* options) {
+   if (!GetFrame())
+     return;
++  
++  // toolbox   
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++    const base::Value::Dict* position = toolbox_json->GetDict().FindDict("position");
++    if (position) {
++      std::optional<double> longitude_ = position->FindDouble("longitude");
++      std::optional<double> latitude_ = position->FindDouble("latitude");
++      std::optional<double> accuracy_ = position->FindDouble("accuracy");
++      if (longitude_.has_value() && latitude_.has_value()) {
++        double latitude = *latitude_;
++        double longitude = *longitude_;
++        double accuracy = accuracy_.has_value() ? *accuracy_ : 170.0;
++
++        auto* geolocation_coordinates =
++            MakeGarbageCollected<GeolocationCoordinates>(
++                latitude, longitude, std::nullopt, accuracy, std::nullopt,
++                std::nullopt, std::nullopt);
++        
++        auto* geoposition = MakeGarbageCollected<Geoposition>(
++            geolocation_coordinates,
++            ConvertTimeToEpochTimeStamp(base::Time::Now()));
++        success_callback->InvokeAndReportException(nullptr, geoposition);
++        return;
++      }
++    }
++  }
++  // toolbox end
+ 
+   if (GetFrame()->IsAdScriptInStack()) {
+     UseCounter::Count(GetExecutionContext(),
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.cc b/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.cc
+index 2a6164e6b9633..8e6a668bc083e 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.cc
+@@ -47,6 +47,56 @@
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ 
++// toolbox
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++#include <regex>
++#include "base/strings/utf_string_conversions.h"
++inline std::string getToolboxInfo(std::string key) {
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  //DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++
++    std::string* toolbox_json_ptr = toolbox_json->GetDict().FindString(key);
++    if (toolbox_json_ptr) {
++      return *toolbox_json_ptr;
++    }
++  }
++  return "";
++}
++inline std::string replaceAddress(String type) {
++    // toolbox
++    if (type == "srflx" ||
++        type == "relay") {
++        return getToolboxInfo("webrtc_public");
++    }
++    return "";
++}
++
++inline std::string replaceCandidate(String type, String _candidate) {
++    // toolbox
++    if (type == "srflx" ||
++        type == "relay") {
++        std::string webrtc_public = getToolboxInfo("webrtc_public");
++        if (webrtc_public != "") {
++        std::regex ip_regex("\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b");
++        std::string dest = std::string(_candidate.Utf8().data());
++        std::string replaced =
++            std::regex_replace(dest, ip_regex, webrtc_public,
++                                std::regex_constants::format_first_only);
++        return replaced;
++        }
++    }
++    return "";
++}
++// toolbox end
+ namespace blink {
+ 
+ RTCIceCandidate* RTCIceCandidate::Create(
+@@ -85,6 +135,13 @@ RTCIceCandidate::RTCIceCandidate(RTCIceCandidatePlatform* platform_candidate)
+     : platform_candidate_(platform_candidate) {}
+ 
+ String RTCIceCandidate::candidate() const {
++  // toolbox
++  std::string replaced = replaceCandidate(platform_candidate_->Type(),
++                                          platform_candidate_->Candidate());
++  if (replaced != "") {
++    return String(replaced);
++  }
++  // toolbox end
+   return platform_candidate_->Candidate();
+ }
+ 
+@@ -118,6 +175,12 @@ std::optional<uint32_t> RTCIceCandidate::priority() const {
+ }
+ 
+ String RTCIceCandidate::address() const {
++  // toolbox
++  std::string replaced = replaceAddress(platform_candidate_->Type());
++  if (replaced != "") {
++    return String(replaced);
++  }
++  // toolbox end
+   return platform_candidate_->Address();
+ }
+ 
+@@ -172,7 +235,16 @@ std::optional<V8RTCIceServerTransportProtocol> RTCIceCandidate::relayProtocol()
+ 
+ ScriptObject RTCIceCandidate::toJSONForBinding(ScriptState* script_state) {
+   V8ObjectBuilder result(script_state);
+-  result.AddString("candidate", platform_candidate_->Candidate());
++  // toolbox
++  std::string replaced = replaceCandidate(platform_candidate_->Type(),
++                                          platform_candidate_->Candidate());
++  if (replaced != "") {
++    result.AddString("candidate", String(replaced));
++  } else {
++    result.AddString("candidate", platform_candidate_->Candidate());
++  }
++  // toolbox end
++  //result.AddString("candidate", platform_candidate_->Candidate());
+   result.AddString("sdpMid", platform_candidate_->SdpMid());
+   if (platform_candidate_->SdpMLineIndex())
+     result.AddNumber("sdpMLineIndex", *platform_candidate_->SdpMLineIndex());
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_session_description.cc b/third_party/blink/renderer/modules/peerconnection/rtc_session_description.cc
+index 1b06d623144c3..14fc9de8c6b2e 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_session_description.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_session_description.cc
+@@ -37,6 +37,35 @@
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ 
++// toolbox
++#include <regex>
++
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++
++inline std::string getToolboxInfo(std::string key) {
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++
++    std::string* toolbox_json_ptr = toolbox_json->GetDict().FindString(key);
++    if (toolbox_json_ptr) {
++      return *toolbox_json_ptr;
++    }
++  }
++  return "";
++  
++}
++// toolbox end
++
+ namespace blink {
+ 
+ RTCSessionDescription* RTCSessionDescription::Create(
+@@ -79,6 +108,22 @@ void RTCSessionDescription::setType(std::optional<V8RTCSdpType> type) {
+ }
+ 
+ String RTCSessionDescription::sdp() const {
++  // toolbox
++  std::string webrtc_public = getToolboxInfo("webrtc_public");
++  if (webrtc_public != "") {
++    String tmp = platform_session_description_->Sdp();
++    std::string dest = std::string(tmp.Utf8().data());
++    std::regex ip_regex(
++        "=IN IP4 (\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})");
++    std::string replaced =
++        std::regex_replace(dest, ip_regex, "=IN IP4 " + webrtc_public);
++    std::regex ip_regex_after(
++        R"(udp +(\d{10}) +((?:\d{1,3}\.){3}\d{1,3}) +(\d{5}) +typ)");
++    std::string replaced2 = std::regex_replace(
++        replaced, ip_regex_after, "udp $1 " + webrtc_public + " $3 typ");
++    return String(replaced2);
++  }
++  // toolbox end
+   return platform_session_description_->Sdp();
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+index a1a8cdb19c7a3..ff3f27ec88845 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+@@ -38,6 +38,13 @@
+ #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ 
++// // toolbox
++// // #include <regex>
++
++// #include "base/command_line.h"
++// #include "base/json/json_reader.h"
++// #include "base/values.h"
++// // toolbox end
+ namespace blink {
+ 
+ AudioBuffer* AudioBuffer::Create(unsigned number_of_channels,
+@@ -216,6 +223,37 @@ NotShared<DOMFloat32Array> AudioBuffer::getChannelData(unsigned channel_index) {
+   if (channel_index >= channels_.size()) {
+     return NotShared<DOMFloat32Array>(nullptr);
+   }
++  // // toolbox
++  // // if (!is_get_channel_data) {
++  // //   return NotShared<DOMFloat32Array>(channels_[channel_index].Get());
++  // // }
++  // const base::CommandLine* toolbox_command_line =
++  //     base::CommandLine::ForCurrentProcess();
++
++  // const std::string toolbox_info =
++  //     toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  // if (toolbox_info != "") {
++  //   std::optional<base::Value> toolbox_json =
++  //       base::JSONReader::Read(toolbox_info);
++  //   const std::optional<double> audio_random =
++  //       toolbox_json->GetDict().FindDouble("audio"); 
++  //   if (audio_random.has_value()) {
++  //     double data_noise = *audio_random;
++  //     DOMFloat32Array* channel_data = channels_[channel_index].Get();
++  //     size_t data_length = channel_data->length();
++  //     // float before = channel_data->Data()[4500];
++  //     for (size_t i = 0; i < data_length; i++) {
++  //       channel_data->Data()[i] *= (1 + 0.000001 * data_noise);
++  //     }
++  //     // float after = channel_data->Data()[4500];
++  //     // LOG(ERROR) << "audio tweak sample4500 " << before << " -> " << after;
++  //     // is_get_channel_data = false;
++  //     return NotShared<DOMFloat32Array>(channel_data);
++  //   }
++
++  // }
++  // toolbox end
+ 
+   return NotShared<DOMFloat32Array>(channels_[channel_index].Get());
+ }
+@@ -259,6 +297,29 @@ void AudioBuffer::copyFromChannel(NotShared<DOMFloat32Array> destination,
+   DCHECK(dst.data());
+ 
+   dst.first(count).copy_from(src.subspan(buffer_offset, count));
++  // // toolbox
++  // // if (!is_copy_from_channel) {
++  // //   return;
++  // // }
++  // const base::CommandLine* toolbox_command_line =
++  //     base::CommandLine::ForCurrentProcess();
++  // const std::string toolbox_info =
++  //     toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  // if (toolbox_info != "") {
++  //   std::optional<base::Value> toolbox_json =
++  //       base::JSONReader::Read(toolbox_info);
++  //   const std::optional<double> audio_random =
++  //       toolbox_json->GetDict().FindDouble("audio");
++  //   if (audio_random.has_value()) {
++  //     double data_noise = *audio_random;
++  //     for (size_t i = 0; i < count; i++) {
++  //       dst[i] *= (1 + 0.000001 * data_noise);
++  //     }
++  //   }
++  //   // is_copy_from_channel = false;
++  // }
++  // // toolbox end
+ }
+ 
+ void AudioBuffer::copyToChannel(NotShared<DOMFloat32Array> source,
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_buffer.h b/third_party/blink/renderer/modules/webaudio/audio_buffer.h
+index ce75d7ab3a290..4b67040c9c662 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_buffer.h
++++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.h
+@@ -126,6 +126,10 @@ class MODULES_EXPORT AudioBuffer final : public ScriptWrappable {
+   uint32_t length_;
+ 
+   HeapVector<Member<DOMFloat32Array>> channels_;
++  // // toolbox
++  // bool is_get_channel_data = true;
++  // bool is_copy_from_channel = true;
++  // // toolbox end
+ };
+ 
+ // Shared data that audio threads can hold onto.
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index e11ae9deef008..703f0e8efe711 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -45,6 +45,14 @@
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+ 
++// toolbox
++// #include <regex>
++
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++// toolbox end
++
+ namespace blink {
+ 
+ OfflineAudioContext* OfflineAudioContext::Create(
+@@ -373,6 +381,33 @@ void OfflineAudioContext::FireCompletionEvent() {
+       return;
+     }
+ 
++    // toolbox
++    const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++    const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++    // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++    if (toolbox_info != "") {
++      std::optional<base::Value> toolbox_json =
++          base::JSONReader::Read(toolbox_info);
++      const std::optional<double> audio_random =
++          toolbox_json->GetDict().FindDouble("audio"); 
++      if (audio_random.has_value()) {
++
++        // Tweak the rendered audio samples very slightly.
++        double data_noise = *audio_random * 0.000001;  // Small noise factor.
++        for (unsigned channel = 0; channel < rendered_buffer->numberOfChannels();
++             ++channel) {
++          base::span<float> channel_data =
++              rendered_buffer->getChannelData(channel)->AsSpan();
++          for (size_t i = 0; i < channel_data.size(); ++i) {
++            channel_data[i] *= (1 + data_noise);
++          }
++        }
++      }
++    }
++    // toolbox end
+     // Call the offline rendering completion event listener and resolve the
+     // promise too.
+     DispatchEvent(*OfflineAudioCompletionEvent::Create(rendered_buffer));
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 4602ed6343f24..4165ba6c0144e 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -142,6 +142,16 @@
+ #include "third_party/skia/include/core/SkImage.h"
+ #include "ui/gfx/geometry/size.h"
+ 
++// toolbox
++#include <regex>
++
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++// toolbox end
++
++
+ // Populates parameters from texImage2D except for border, width, height, and
+ // depth (which are not present for all texImage2D functions).
+ #define POPULATE_TEX_IMAGE_2D_PARAMS(params, src_type) \
+@@ -3835,6 +3845,26 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+               pname, IdentifiabilityBenignStringToken(
+                          String(ContextGL()->GetString(GL_RENDERER))));
+         }
++        // toolbox
++        const base::CommandLine* toolbox_command_line =
++            base::CommandLine::ForCurrentProcess();
++
++        const std::string toolbox_info =
++            toolbox_command_line->GetSwitchValueASCII("toolbox");
++        // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++        if (toolbox_info != "") {
++          std::optional<base::Value> toolbox_json =
++              base::JSONReader::Read(toolbox_info);
++          const base::Value::Dict* webgl =
++              toolbox_json->GetDict().FindDict("webgl");
++          if (webgl) {
++            const std::string* renderer = webgl->FindString("renderer");
++            if (renderer) {
++              return WebGLAny(script_state, String(*renderer));
++            }
++          }
++        }
++        // toolbox end
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_RENDERER)));
+       }
+@@ -3850,6 +3880,26 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+               pname, IdentifiabilityBenignStringToken(
+                          String(ContextGL()->GetString(GL_VENDOR))));
+         }
++        // toolbox
++        const base::CommandLine* toolbox_command_line =
++            base::CommandLine::ForCurrentProcess();
++
++        const std::string toolbox_info =
++            toolbox_command_line->GetSwitchValueASCII("toolbox");
++        // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++        if (toolbox_info != "") {
++          std::optional<base::Value> toolbox_json =
++              base::JSONReader::Read(toolbox_info);
++          const base::Value::Dict* webgl =
++              toolbox_json->GetDict().FindDict("webgl");
++          if (webgl) {
++            const std::string* vendor = webgl->FindString("vendor");
++            if (vendor) {
++              return WebGLAny(script_state, String(*vendor));
++            }
++          }
++        }
++        // toolbox end
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_VENDOR)));
+       }
+diff --git a/third_party/blink/renderer/platform/fonts/font_family.h b/third_party/blink/renderer/platform/fonts/font_family.h
+index 4a5ed58bad5ff..6d8b537159ff8 100644
+--- a/third_party/blink/renderer/platform/fonts/font_family.h
++++ b/third_party/blink/renderer/platform/fonts/font_family.h
+@@ -31,6 +31,35 @@
+ #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+ #include "third_party/blink/renderer/platform/wtf/thread_safe_ref_counted.h"
+ 
++// toolbox
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/values.h"
++#include <sstream>  // 用于字符串流
++#include <vector>   // 用于存储分割后的字体名称
++// toolbox end
++
++// toolbox
++inline std::string getToolboxInfo(std::string key) {
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++
++    std::string* toolbox_json_ptr = toolbox_json->GetDict().FindString(key);
++    if (toolbox_json_ptr) {
++      return *toolbox_json_ptr;
++    }
++  }
++  return "";
++}
++// toolbox end
++
+ namespace blink {
+ 
+ class SharedFontFamily;
+@@ -47,7 +76,29 @@ class PLATFORM_EXPORT FontFamily {
+              scoped_refptr<SharedFontFamily> next = nullptr)
+       : family_name_(family_name),
+         next_(std::move(next)),
+-        family_type_(family_type) {}
++        family_type_(family_type) {
++    // toolbox
++    std::string remove_fonts = getToolboxInfo("fonts_remove");
++    if (remove_fonts != "") {
++      std::vector<std::string> fonts_to_remove;
++      std::stringstream ss(remove_fonts);
++      std::string font;
++      while (std::getline(ss, font, ',')) {
++        fonts_to_remove.push_back(font);
++      }
++
++      for (std::string& font_name : fonts_to_remove) {
++        if (family_name == AtomicString(font_name.c_str())) {
++          family_name_ = AtomicString("Default");
++          break;
++        }
++      }
++      
++    }
++    // toolbox end
++     
++
++  }
+   FontFamily() = default;
+   ~FontFamily();
+ 
+diff --git a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+index 4918c94167884..51d34afbb9a38 100644
+--- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+@@ -47,6 +47,15 @@
+ #include "third_party/skia/include/encode/SkJpegEncoder.h"
+ #include "third_party/skia/include/encode/SkPngEncoder.h"
+ 
++// toolbox
++#include <regex>
++
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++// toolbox end
++
+ namespace blink {
+ 
+ ImageDataBuffer::ImageDataBuffer(scoped_refptr<StaticBitmapImage> image) {
+@@ -174,6 +183,29 @@ String ImageDataBuffer::ToDataURL(const ImageEncodingMimeType mime_type,
+   Vector<unsigned char> result;
+   if (!EncodeImageInternal(mime_type, quality, &result, pixmap_))
+     return "data:,";
++  
++  // toolbox
++  const base::CommandLine* toolbox_command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  const std::string toolbox_info =
++      toolbox_command_line->GetSwitchValueASCII("toolbox");
++  // DLOG(WARNING) << "toolbox_info: " << toolbox_info;
++  if (toolbox_info != "") {
++    std::optional<base::Value> toolbox_json =
++        base::JSONReader::Read(toolbox_info);
++    const base::Value::Dict* canvas =
++        toolbox_json->GetDict().FindDict("canvas");
++    if (canvas) {
++      std::optional<double> noise = canvas->FindDouble("toDataUrl");
++      if (noise.has_value()) {
++        double data_noise = *noise; 
++        result.back() = data_noise;
++      }
++       
++    }
++  }
++  // toolbox end
+ 
+   return "data:" + ImageEncodingMimeTypeName(mime_type) + ";base64," +
+          Base64Encode(result);
+-- 
+2.51.0.windows.1
+
